@@ -37,7 +37,7 @@ Same flow as Wispr Flow: press a key, talk, press again, clean text appears. **W
 - **Fast:** audio streams to Soniox (`stt-rt-v5`) while you talk; the transcript is ready ~0.3 s after you stop.
 - **Clean:** Claude Haiku 5.5 (falling back to `gpt-6-luna`) rewrites dictation as short, plain English: it removes filler and every repeated point, applies *"scratch that"*, reorders related points together, and formats long dictation into paragraphs and bullets.
 - **Targeted:** dictation started in an AgentDeck terminal lands in *that* terminal (and is submitted) even if you've switched apps.
-- **Launch and talk:** a deck *+ Claude / + Codex / + Grok / + OpenCode* key opens the agent and starts dictating into it immediately; the text waits until the agent is ready. Claude always starts with `--dangerously-skip-permissions`, so it never stops to ask before running tools.
+- **Launch and talk:** a deck *+ Claude / + Codex / + Grok / + OpenCode / + Antigravity* key opens the agent and starts dictating into it immediately; the text waits until the agent is ready. Claude and Antigravity always start with `--dangerously-skip-permissions`, so they never stop to ask before running tools.
 - **Custom dictionary:** your names and jargon are sent to Soniox as context and to the cleanup, which fixes near-misses (*sonics* → *Soniox*).
 - **Audio cues:** a soft rising pop when the mic opens, the same pop falling when it closes.
 - **Enter** mid-dictation = stop, paste, submit. **Double-tap** the mic = cancel.
@@ -49,7 +49,7 @@ Same flow as Wispr Flow: press a key, talk, press again, clean text appears. **W
 |---|---|
 | **Projects** | Each project is a folder with its own icon, color, terminals and workflows. |
 | **Terminals** | Real ConPTY terminals (same as Windows Terminal) rendered with xterm.js/WebGL: tabs (drag to reorder), split panes, 24-bit color, color emoji. Drop files on a terminal to paste their paths. Agent TUIs run unchanged. |
-| **Agents** | One press/click/shortcut opens Claude, Codex, Grok or OpenCode in the project folder. |
+| **Agents** | One press/click/shortcut opens Claude, Codex, Grok, OpenCode or Antigravity in the project folder. |
 | **Stream Deck** | Projects, live sessions (title + icon), launchers, workflows, Enter, mic. Tap to jump, hold 0.8 s to close. No Elgato software needed. |
 | **Session titles & icons** | Every 30 s, terminals whose screen changed get a 2-4 word title (`gpt-6-luna`) and an emoji picked by the TypeSafe Jev classifier from ~160 work-themed icons. Idle terminals cost nothing. |
 | **Git branch** | The selected project's branch in the tab bar; every project's branch in the sidebar. |
@@ -93,7 +93,7 @@ No SDK? Download `AgentDeck-*-win-x64.zip` from [Releases](https://github.com/Em
 | `AGENTDECK_API_TOKEN` | Optional Bearer token for the localhost control API |
 | `AGENTDECK_API_PORT` | Control API port (default `17832`) |
 
-Agent CLIs on `PATH`: `claude`, `codex`, `grok`, `opencode`.
+Agent CLIs on `PATH`: `claude`, `codex`, `grok`, `opencode`, `agy` (Antigravity). **Agents** in the sidebar chooses which of them get a launch button and a Stream Deck key, and in what order.
 
 
 ## Local control API
@@ -152,7 +152,7 @@ write). Files are tailed from the end, so large transcripts stay cheap. See [doc
 | Keys | Action |
 |---|---|
 | `Ctrl+Shift+Win` | Dictation start/stop (global; double-press cancels) |
-| `Ctrl+Shift+1/2/3/4` | New Claude / Codex / Grok / OpenCode terminal |
+| `Ctrl+Shift+1`…`5` | New terminal for the 1st…5th enabled agent (Claude / Codex / Grok / OpenCode / Antigravity) |
 | `Ctrl+Shift+T` · `Ctrl+Shift+W` | New shell tab · close pane |
 | `Alt+Shift+=` · `Alt+Shift+-` · `Alt+Arrow` | Split right · split down · move focus |
 | `Ctrl+Tab` · `Ctrl+=/-/0` | Next tab · font size |

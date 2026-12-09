@@ -12,7 +12,8 @@ sealed record RevenueEvent(string Key, string Kind, string? Ref, string Label, d
                            double? Risk = null);
 
 sealed record RevenueStats(int Subscribers, decimal Mrr, string Currency, long At,
-                           decimal? Today = null, int? TodayCount = null, decimal? Month = null, int? MonthCount = null);
+                           decimal? Today = null, int? TodayCount = null, decimal? Month = null, int? MonthCount = null,
+                           int? Pending = null);
 
 /// <summary>
 /// Polls the Cloudflare relay that receives Airwallex webhooks. New events queue up until they're opened from the deck;
@@ -104,24 +105,33 @@ sealed class RevenueFeed : IDisposable
                 if (gotNew) Version++;
                 if (chime) LastCelebrationTicks = Environment.TickCount64;
             }
-            if (chime) { Chime.PlayPayment(); _ = PollStats(ct); }
+            if (chime) { Chime.PlayPayment(); _ = PollStats(ct, fresh: true); }
             if (res.Cursor != null && res.Cursor != _cursor)
             {
                 _cursor = res.Cursor;
                 try { File.WriteAllText(CursorFile, _cursor); } catch { }
             }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException) { Log.Info($"revenue relay: {ex.Message}"); }
+        // An HttpClient timeout is an OperationCanceledException too; only our own shutdown may end the loop.
+        catch (Exception ex) when (!_stop.IsCancellationRequested) { Log.Info($"revenue relay: {ex.Message}"); }
     }
 
-    async Task PollStats(CancellationToken ct)
+    async Task PollStats(CancellationToken ct, bool fresh = false)
     {
         try
         {
-            var stats = await _http.GetFromJsonAsync<RevenueStats>(new Uri(_base!, "stats"), Json, ct);
-            if (stats != null) { Stats = stats; lock (_gate) Version++; }
+            for (int attempt = 0; attempt < 10; attempt++)
+            {
+                var path = fresh || attempt > 0 ? "stats?fresh=1" : "stats";
+                var stats = await _http.GetFromJsonAsync<RevenueStats>(new Uri(_base!, path), Json, ct);
+                if (stats == null) return;
+                if (stats.Pending > 0) continue; // relay is warming its subscription cache in batches
+                Stats = stats;
+                lock (_gate) Version++;
+                return;
+            }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException) { Log.Info($"revenue stats: {ex.Message}"); }
+        catch (Exception ex) when (!_stop.IsCancellationRequested) { Log.Info($"revenue stats: {ex.Message}"); }
     }
 
     sealed record EventsResponse(RevenueEvent[] Events, string? Cursor);

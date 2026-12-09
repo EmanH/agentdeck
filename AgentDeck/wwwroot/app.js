@@ -7,8 +7,13 @@ const bridge = window.chrome.webview;
 const send = message => bridge.postMessage(message);
 const $ = selector => document.querySelector(selector);
 
-const AGENTS = ['claude', 'codex', 'grok', 'opencode', 'shell'];
-const AGENT_NAMES = { claude: 'Claude', codex: 'Codex', grok: 'Grok', opencode: 'OpenCode', shell: 'Shell' };
+const LAUNCH_AGENTS = ['claude', 'codex', 'grok', 'opencode', 'antigravity'];
+const AGENT_NAMES = { claude: 'Claude', codex: 'Codex', grok: 'Grok', opencode: 'OpenCode', antigravity: 'Antigravity', shell: 'Shell' };
+// Order and visibility from the Agents dialog (C# keeps both in agents.json); applies to the launch buttons,
+// Ctrl+Shift+1..N shortcuts, empty-state buttons, workflow picker and Stream Deck keys.
+let agentOrder = [...LAUNCH_AGENTS];
+let disabledAgents = new Set();
+const enabledAgents = () => agentOrder.filter(a => !disabledAgents.has(a));
 
 // Windows Terminal's default "Campbell" scheme.
 const THEME = {
@@ -383,10 +388,7 @@ function handleShortcut(e) {
   let handled = true;
   if (e.ctrlKey && e.shiftKey && !e.altKey && key === 't') launch('shell');
   else if (e.ctrlKey && e.shiftKey && !e.altKey && key === 'w') closeActivePane();
-  else if (e.ctrlKey && e.shiftKey && code === 'Digit1') launch('claude');
-  else if (e.ctrlKey && e.shiftKey && code === 'Digit2') launch('codex');
-  else if (e.ctrlKey && e.shiftKey && code === 'Digit3') launch('grok');
-  else if (e.ctrlKey && e.shiftKey && code === 'Digit4') launch('opencode');
+  else if (e.ctrlKey && e.shiftKey && /^Digit[1-9]$/.test(code) && enabledAgents()[code.slice(5) - 1]) launch(enabledAgents()[code.slice(5) - 1]);
   else if (e.altKey && e.shiftKey && (code === 'Equal' || code === 'NumpadAdd')) launch('shell', 'right');
   else if (e.altKey && e.shiftKey && (code === 'Minus' || code === 'NumpadSubtract')) launch('shell', 'down');
   else if (e.altKey && !e.ctrlKey && !e.shiftKey && key.startsWith('arrow')) moveFocus(key.slice(5));
@@ -560,10 +562,10 @@ function renderEmpty(project, visible) {
   empty.innerHTML = `<div class="empty-card">
     <h1>${iconImg(project.icon, 34, 'icon hero') || '<span class="dot"></span>'}${escapeHtml(project.name)}</h1>
     <div class="where">${escapeHtml(project.path)}</div>
-    <div class="big-launchers">${AGENTS.map(a => `<button class="big-launch" data-agent="${a}" type="button">${agentIcon(a)}${AGENT_NAMES[a]}</button>`).join('')}</div>
+    <div class="big-launchers">${[...enabledAgents(), 'shell'].map(a => `<button class="big-launch" data-agent="${a}" type="button">${agentIcon(a)}${AGENT_NAMES[a]}</button>`).join('')}</div>
     ${projectWorkflows().length ? `<div class="empty-workflows"><div class="label">Workflows</div><div class="chips">${projectWorkflows().map(w =>
       `<button class="chip" type="button" data-run="${w.id}" style="--wc:${w.color}" title="${escapeHtml(w.instructions)}">${iconImg(w.icon, 18) || agentIcon(w.agent)}${escapeHtml(w.name)}${agentIcon(w.agent, 'logo mini')}</button>`).join('')}</div></div>` : ''}
-    <div class="hint"><kbd>Ctrl+Shift+1</kbd> Claude · <kbd>2</kbd> Codex · <kbd>3</kbd> Grok · <kbd>4</kbd> OpenCode · <kbd>Ctrl+Shift+T</kbd> shell</div></div>`;
+    <div class="hint">${enabledAgents().slice(0, 9).map((a, i) => `<kbd>${i ? '' : 'Ctrl+Shift+'}${i + 1}</kbd> ${AGENT_NAMES[a]} · `).join('')}<kbd>Ctrl+Shift+T</kbd> shell</div></div>`;
   for (const b of empty.querySelectorAll('.big-launch')) b.addEventListener('click', () => launch(b.dataset.agent));
   for (const b of empty.querySelectorAll('.chip')) b.addEventListener('click', () => runWorkflow(b.dataset.run));
 }
@@ -741,6 +743,169 @@ function renderTranscripts() {
 // Custom words for dictation: sent to Soniox as context terms and to the cleanup model, which swaps
 // near-miss transcriptions for the dictionary spelling.
 
+const LAUNCHER_TYPE = 'application/x-agentdeck-launcher';
+const AGENT_ROW_TYPE = 'application/x-agentdeck-agent-row';
+let draggingLauncher = null;
+let draggingAgentRow = null;
+
+function saveAgents() {
+  send({ t: 'saveAgents', order: agentOrder, disabled: [...disabledAgents] });
+  renderLaunchers();
+  render();
+}
+
+function moveAgent(agent, target, after) {
+  const from = agentOrder.indexOf(agent);
+  if (from < 0 || agent === target) return;
+  agentOrder.splice(from, 1);
+  const to = agentOrder.indexOf(target);
+  if (to < 0) agentOrder.push(agent);
+  else agentOrder.splice(to + (after ? 1 : 0), 0, agent);
+  saveAgents();
+}
+
+/** The tab bar's launch buttons: one per enabled agent, numbered like their Ctrl+Shift shortcuts. */
+function renderLaunchers() {
+  if (draggingLauncher) return;
+  const box = $('#agent-launchers');
+  box.innerHTML = enabledAgents().map((a, i) =>
+    `<button class="launch" data-agent="${a}" type="button" draggable="true" title="New ${AGENT_NAMES[a]} terminal${i < 9 ? ` (Ctrl+Shift+${i + 1})` : ''} — drag to reorder">${agentIcon(a)}${AGENT_NAMES[a]}</button>`).join('');
+  for (const b of box.querySelectorAll('.launch')) {
+    b.disabled = !selectedProject();
+    b.addEventListener('click', () => launch(b.dataset.agent));
+    wireLauncherDrag(b, b.dataset.agent);
+  }
+}
+
+function wireLauncherDrag(el, agent) {
+  const isDrag = e => [...(e.dataTransfer?.types || [])].includes(LAUNCHER_TYPE);
+  const clearMarks = () => el.classList.remove('drop-before', 'drop-after');
+
+  el.addEventListener('dragstart', e => {
+    draggingLauncher = agent;
+    e.dataTransfer.setData(LAUNCHER_TYPE, agent);
+    e.dataTransfer.effectAllowed = 'move';
+    requestAnimationFrame(() => el.classList.add('dragging'));
+  });
+  el.addEventListener('dragend', () => {
+    draggingLauncher = null;
+    renderLaunchers();
+  });
+  el.addEventListener('dragover', e => {
+    if (!isDrag(e) || draggingLauncher === agent) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const r = el.getBoundingClientRect();
+    const before = e.clientX < r.left + r.width / 2;
+    el.classList.toggle('drop-before', before);
+    el.classList.toggle('drop-after', !before);
+  });
+  el.addEventListener('dragleave', e => { if (!el.contains(e.relatedTarget)) clearMarks(); });
+  el.addEventListener('drop', e => {
+    if (!isDrag(e) || !draggingLauncher || draggingLauncher === agent) return;
+    e.preventDefault();
+    const after = el.classList.contains('drop-after');
+    clearMarks();
+    const dragged = draggingLauncher;
+    draggingLauncher = null;
+    moveAgent(dragged, agent, after);
+  });
+}
+
+function showAgents() {
+  transcriptsOpen = workflowsOpen = false;
+  const dialog = $('#dialog');
+  dialog.className = '';
+  dialog.style.removeProperty('--pick');
+  dialog.innerHTML = `
+    <h2>Agents</h2>
+    <p>Choose which agents get a launch button and a Stream Deck key, and drag or use the arrows to set their order.</p>
+    <div class="agent-toggles"></div>
+    <div class="actions"><button type="submit" class="primary">Done</button></div>`;
+  dialog.onsubmit = e => { e.preventDefault(); closeDialog(); };
+  renderAgentsList();
+  $('#overlay').hidden = false;
+}
+
+function renderAgentsList(focusSelector = null) {
+  const list = $('#dialog .agent-toggles');
+  if (!list || draggingAgentRow) return;
+  list.innerHTML = agentOrder.map((a, i) => `
+    <div class="agent-row${disabledAgents.has(a) ? ' off' : ''}" data-row="${a}" draggable="true">
+      <span class="drag-handle" title="Drag to reorder" aria-hidden="true">⋮⋮</span>
+      <label>
+        <input type="checkbox" data-agent="${a}" ${disabledAgents.has(a) ? '' : 'checked'}>
+        ${agentIcon(a)}<span>${AGENT_NAMES[a]}</span>
+      </label>
+      <div class="agent-move">
+        <button type="button" data-move="${a}" data-dir="-1" title="Move up" ${i === 0 ? 'disabled' : ''}>↑</button>
+        <button type="button" data-move="${a}" data-dir="1" title="Move down" ${i === agentOrder.length - 1 ? 'disabled' : ''}>↓</button>
+      </div>
+    </div>`).join('');
+
+  for (const box of list.querySelectorAll('input[data-agent]')) {
+    box.addEventListener('change', () => {
+      const a = box.dataset.agent;
+      if (box.checked) disabledAgents.delete(a);
+      else disabledAgents.add(a);
+      box.closest('.agent-row').classList.toggle('off', !box.checked);
+      saveAgents();
+    });
+  }
+  for (const btn of list.querySelectorAll('button[data-move]')) {
+    btn.addEventListener('click', () => {
+      const a = btn.dataset.move;
+      const dir = Number(btn.dataset.dir);
+      const idx = agentOrder.indexOf(a);
+      const next = idx + dir;
+      if (idx < 0 || next < 0 || next >= agentOrder.length) return;
+      [agentOrder[idx], agentOrder[next]] = [agentOrder[next], agentOrder[idx]];
+      saveAgents();
+      const atEdge = (dir < 0 && next === 0) || (dir > 0 && next === agentOrder.length - 1);
+      renderAgentsList(`button[data-move="${a}"][data-dir="${atEdge ? -dir : dir}"]`);
+    });
+  }
+  for (const row of list.querySelectorAll('.agent-row')) wireAgentRowDrag(row, row.dataset.row);
+  if (focusSelector) list.querySelector(focusSelector)?.focus();
+}
+
+function wireAgentRowDrag(el, agent) {
+  const isDrag = e => [...(e.dataTransfer?.types || [])].includes(AGENT_ROW_TYPE);
+  const clearMarks = () => el.classList.remove('drop-before', 'drop-after');
+
+  el.addEventListener('dragstart', e => {
+    if (e.target.closest('button, input')) { e.preventDefault(); return; }
+    draggingAgentRow = agent;
+    e.dataTransfer.setData(AGENT_ROW_TYPE, agent);
+    e.dataTransfer.effectAllowed = 'move';
+    requestAnimationFrame(() => el.classList.add('dragging'));
+  });
+  el.addEventListener('dragend', () => {
+    draggingAgentRow = null;
+    renderAgentsList();
+  });
+  el.addEventListener('dragover', e => {
+    if (!isDrag(e) || draggingAgentRow === agent) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const r = el.getBoundingClientRect();
+    const before = e.clientY < r.top + r.height / 2;
+    el.classList.toggle('drop-before', before);
+    el.classList.toggle('drop-after', !before);
+  });
+  el.addEventListener('dragleave', e => { if (!el.contains(e.relatedTarget)) clearMarks(); });
+  el.addEventListener('drop', e => {
+    if (!isDrag(e) || !draggingAgentRow || draggingAgentRow === agent) return;
+    e.preventDefault();
+    const after = el.classList.contains('drop-after');
+    clearMarks();
+    const dragged = draggingAgentRow;
+    draggingAgentRow = null;
+    moveAgent(dragged, agent, after);
+    renderAgentsList();
+  });
+}
+
 let dictionary = [];
 
 function showDictionary() {
@@ -901,7 +1066,6 @@ let workflows = [];
 let workflowsOpen = false;
 let agentOptions = {};       // agent -> { models: [{ id, label, efforts, defaultEffort }], efforts, defaultModel }
 let onAgentOptions = null;   // editor hook to refresh its pickers when fresh options arrive
-const WORKFLOW_AGENTS = ['claude', 'grok', 'opencode', 'codex'];
 const FIXED_MODEL_AGENTS = ['opencode']; // can't pick a model or thinking level at launch
 
 /** Workflows belong to a project; only the selected project's are offered. */
@@ -967,7 +1131,9 @@ function showWorkflowEditor(workflow, backToList = false) {
   workflowsOpen = false;
   const dialog = $('#dialog');
   dialog.className = 'wide';
-  let agent = workflow?.agent || 'claude';
+  // Enabled agents in user order, plus this workflow's own agent if it has since been switched off.
+  const choices = agentOrder.filter(a => !disabledAgents.has(a) || a === workflow?.agent);
+  let agent = workflow?.agent || choices[0] || 'claude';
   let picked = workflow?.color || '#a855f7';
   let icon = workflow?.icon || uniqueIcon(workflows.map(w => w.icon));
   let effort = workflow?.effort || '';
@@ -981,7 +1147,7 @@ function showWorkflowEditor(workflow, backToList = false) {
       </div>
     </div>
     <label>Agent</label>
-    <div class="agent-picker">${WORKFLOW_AGENTS.map(a => `<button type="button" data-agent="${a}">${agentIcon(a)}${AGENT_NAMES[a]}</button>`).join('')}</div>
+    <div class="agent-picker">${choices.map(a => `<button type="button" data-agent="${a}">${agentIcon(a)}${AGENT_NAMES[a]}</button>`).join('')}</div>
     <div class="wf-model-row">
       <div>
         <label for="wf-model">Model <button type="button" class="refresh" id="wf-refresh" title="Ask the agents again what they support">↻</button></label>
@@ -1171,6 +1337,22 @@ bridge.addEventListener('message', ({ data: m }) => {
       dictionary = m.terms || [];
       if (!$('#overlay').hidden && $('#dict-input') && !$('#dict-input').value) renderDictionary(); // only if showing and not mid-typing
       break;
+    case 'agents': {
+      const nextOrder = Array.isArray(m.order) && m.order.length
+        ? [...new Set([...m.order, ...LAUNCH_AGENTS])].filter(a => AGENT_NAMES[a] && a !== 'shell')
+        : agentOrder;
+      const nextDisabled = new Set(m.disabled || []);
+      const changed = nextOrder.length !== agentOrder.length
+        || nextOrder.some((a, i) => a !== agentOrder[i])
+        || nextDisabled.size !== disabledAgents.size
+        || [...nextDisabled].some(a => !disabledAgents.has(a));
+      agentOrder = nextOrder;
+      disabledAgents = nextDisabled;
+      renderLaunchers();
+      if (changed) renderAgentsList();
+      render();
+      break;
+    }
     case 'agentOptions':
       agentOptions = m.agents || {};
       onAgentOptions?.();
@@ -1195,7 +1377,8 @@ $('#workflow-menu').addEventListener('click', e => workflowMenu(e.currentTarget)
 $('#new-tab').addEventListener('click', () => launch('shell'));
 $('#split-right').addEventListener('click', () => launch('shell', 'right'));
 $('#split-down').addEventListener('click', () => launch('shell', 'down'));
-for (const b of document.querySelectorAll('.launch')) b.addEventListener('click', () => launch(b.dataset.agent));
+$('#agents').addEventListener('click', showAgents);
+renderLaunchers();
 window.addEventListener('focus', focusActive);
 // A file dropped anywhere other than a terminal must not navigate the app away to that file.
 for (const type of ['dragover', 'drop']) document.addEventListener(type, e => e.preventDefault());

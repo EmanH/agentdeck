@@ -15,6 +15,7 @@ public sealed record AgentOptions(ModelOption[] Models, string[] Efforts, string
 ///   Claude: `claude --help` (effort list and model aliases).
 ///   Codex:  ~/.codex/models_cache.json (the CLI's own cache of models and per-model efforts).
 ///   Grok:   `grok models`, and the error for an invalid --reasoning-effort (in -p mode), which lists the valid levels.
+///   Antigravity: `agy --help` (effort list). Its models are typed by hand: `agy models` needs a signed-in account.
 /// </summary>
 static partial class AgentCatalog
 {
@@ -38,6 +39,7 @@ static partial class AgentCatalog
                 Probe(results, "claude", Claude);
                 Probe(results, "codex", Codex);
                 Probe(results, "grok", Grok);
+                Probe(results, "antigravity", Antigravity);
                 lock (Gate) _cache = results;
                 Log.Info("Agent options: " + string.Join("; ", results.Select(r =>
                     $"{r.Key} {r.Value.Models.Length} models, efforts {string.Join('/', r.Value.Efforts)}")));
@@ -110,8 +112,14 @@ static partial class AgentCatalog
         return new AgentOptions([.. models], efforts, defaultModel);
     }
 
+    static AgentOptions Antigravity()
+    {
+        var levels = Regex.Match(Run("agy", "--help"), @"--effort\s[^\n]*\(([a-z|]+)\)");
+        return new AgentOptions([], levels.Success ? SplitList(levels.Groups[1].Value) : [], null);
+    }
+
     static string[] SplitList(string list) =>
-        list.Split([',', ' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => w != "or").ToArray();
+        list.Split([',', '|',' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => w != "or").ToArray();
 
     /// <summary>Run a CLI and return stdout+stderr (with a timeout, so a hung CLI can't stall the app).</summary>
     static string Run(string exe, string args)

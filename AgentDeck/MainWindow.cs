@@ -29,6 +29,7 @@ sealed class MainWindow : Window, IDeckActions, IControlActions
     readonly TranscriptStore _transcripts = new();
     readonly WorkflowStore _workflows = new();
     readonly DictionaryStore _dictionary = new();
+    readonly AgentSettings _agentSettings = new();
     readonly OpenAiClient _openai = new(Env.Get("OPENAI_API_KEY"));
     readonly ClaudeClient _claude = new(Env.Get("ANTHROPIC_API_KEY"));
     readonly SessionManager _sessions;
@@ -79,9 +80,10 @@ sealed class MainWindow : Window, IDeckActions, IControlActions
         _dictation = new DictationService(Env.Get("SONIOX_API_KEY"), _claude, _openai, _transcripts, _dictionary,
                                           CaptureDictationTarget, DeliverDictationAsync);
         _workflows.Changed += () => Dispatcher.BeginInvoke(PushWorkflows);
+        _agentSettings.Changed += () => Dispatcher.BeginInvoke(PushAgents);
         AgentCatalog.Changed += () => Dispatcher.BeginInvoke(PushAgentOptions);
         AgentCatalog.Refresh();
-        _deck = new DeckController(_projects, _sessions, _dictation, _transcripts, _workflows, _revenue, this);
+        _deck = new DeckController(_projects, _sessions, _dictation, _transcripts, _workflows, _revenue, _agentSettings, this);
         _hotkey = new ModifierHotkey(() => Dispatcher.BeginInvoke(_dictation.Toggle));
         _tray = new TrayIcon(ShowFromTray, Quit);
 
@@ -285,6 +287,8 @@ sealed class MainWindow : Window, IDeckActions, IControlActions
 
     void PushDictionary() => Post(new { t = "dictionary", terms = _dictionary.Snapshot() });
 
+    void PushAgents() => Post(new { t = "agents", order = _agentSettings.Order(), disabled = _agentSettings.Disabled() });
+
     void PushAgentOptions() => Post(new { t = "agentOptions", agents = AgentCatalog.Current });
 
     void PushTranscripts() =>
@@ -357,6 +361,7 @@ sealed class MainWindow : Window, IDeckActions, IControlActions
                     _webReady = true;
                     foreach (var queued in _outbox) _web.CoreWebView2.PostWebMessageAsJson(queued);
                     _outbox.Clear();
+                    PushAgents();
                     PushState();
                     PushTranscripts();
                     PushWorkflows();
@@ -420,6 +425,11 @@ sealed class MainWindow : Window, IDeckActions, IControlActions
                     break;
                 case "saveDictionary":
                     _dictionary.Save(m.GetProperty("terms").EnumerateArray().Select(t => t.GetString() ?? ""));
+                    break;
+                case "saveAgents":
+                    var disabled = m.TryGetProperty("disabled", out var d) ? d.EnumerateArray().Select(a => a.GetString() ?? "") : [];
+                    var order = m.TryGetProperty("order", out var o) ? o.EnumerateArray().Select(a => a.GetString() ?? "") : null;
+                    _agentSettings.Save(disabled, order);
                     break;
                 case "deleteWorkflow": _workflows.Remove(Str("id")); break;
                 case "moveWorkflow": _workflows.Move(Str("id"), Int("index")); break;

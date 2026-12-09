@@ -3,7 +3,7 @@ using AgentDeck.Native;
 
 namespace AgentDeck.Core;
 
-public enum AgentKind { Shell, Claude, Codex, Grok, OpenCode }
+public enum AgentKind { Shell, Claude, Codex, Grok, OpenCode, Antigravity }
 
 public sealed class Session
 {
@@ -104,7 +104,7 @@ sealed class SessionManager
                           string? model = null, string? effort = null)
     {
         var cwd = Directory.Exists(project.Path) ? project.Path : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var exe = agent.ToString().ToLowerInvariant();
+        var exe = Exe(agent);
         // Claude and Grok take the conversation id up front, so we know which transcript file is this terminal's.
         var transcriptId = AgentTranscripts.Supports(agent) ? Guid.NewGuid().ToString() : null;
         var command = agent == AgentKind.Shell ? "powershell.exe -NoLogo"
@@ -188,6 +188,9 @@ sealed class SessionManager
         return sb.Append('\\', backslashes * 2).Append('"').ToString(); // before the closing quote
     }
 
+    /// <summary>The command that starts the agent: its name, except Antigravity's CLI, which is "agy".</summary>
+    static string Exe(AgentKind agent) => agent == AgentKind.Antigravity ? "agy" : agent.ToString().ToLowerInvariant();
+
     /// <summary>
     /// Each CLI's own flags for model and thinking level. Values are restricted to a safe charset. OpenCode's
     /// interactive UI takes neither, so it always uses its own configured model.
@@ -198,6 +201,14 @@ sealed class SessionManager
         var args = new List<string>();
         if (LaunchFlags(agent, transcriptId) is { Length: > 0 } flags) args.Add(flags);
         if (agent == AgentKind.OpenCode) return string.Join(' ', args);
+        if (agent == AgentKind.Antigravity)
+        {
+            // Antigravity model names can have spaces and brackets ("Gemini 3.1 Pro (High)"), so they go in quotes.
+            if (!string.IsNullOrEmpty(model) && System.Text.RegularExpressions.Regex.IsMatch(model, @"^[A-Za-z0-9._:[]-() ]+$"))
+                args.Add($"--model \"{model}\"");
+            if (Safe(effort)) args.Add($"--effort {effort}");
+            return string.Join(' ', args);
+        }
         if (Safe(model)) args.Add(agent == AgentKind.Claude ? $"--model {model}" : $"-m {model}");
         if (Safe(effort))
             args.Add(agent switch
@@ -209,16 +220,21 @@ sealed class SessionManager
         return string.Join(' ', args);
     }
 
-    /// <summary>Flags every launch of this agent gets. Claude runs without permission prompts; Claude and Grok get
-    /// the conversation id we chose (a GUID, so it needs no quoting).</summary>
+    /// <summary>Flags every launch of this agent gets. Claude and Antigravity run without permission prompts; Claude
+    /// and Grok get the conversation id we chose (a GUID, so it needs no quoting).</summary>
     static string LaunchFlags(AgentKind agent, string? transcriptId)
     {
-        var flags = agent == AgentKind.Claude ? "--dangerously-skip-permissions" : "";
+        var flags = agent is AgentKind.Claude or AgentKind.Antigravity ? "--dangerously-skip-permissions" : "";
         return transcriptId != null ? $"{flags} --session-id {transcriptId}".TrimStart() : flags;
     }
 
     /// <summary>The flag that carries the initial prompt, or null if the CLI takes it as its first argument.</summary>
-    static string? PromptFlag(AgentKind agent) => agent == AgentKind.OpenCode ? "--prompt" : null;
+    static string? PromptFlag(AgentKind agent) => agent switch
+    {
+        AgentKind.OpenCode => "--prompt",
+        AgentKind.Antigravity => "--prompt-interactive", // its --prompt is print mode: answer once and exit
+        _ => null,
+    };
 
     string NextDefaultName(string projectId, AgentKind agent)
     {
@@ -300,7 +316,7 @@ sealed class SessionManager
         t = t[start..].Trim();
         if (t.Length < 2) return null;
         var lower = t.ToLowerInvariant();
-        string[] boring = ["claude", "claude code", "codex", "grok", "grok build", "opencode", "windows powershell", "powershell",
+        string[] boring = ["claude", "claude code", "codex", "grok", "grok build", "opencode", "antigravity", "antigravity cli", "agy", "windows powershell", "powershell",
                            "administrator: windows powershell"];
         if (boring.Contains(lower) || lower.EndsWith(".exe") || t.Contains('\\') || t.Contains(":/") || t.StartsWith('/'))
             return null;
@@ -345,12 +361,12 @@ sealed class SessionManager
             if (s.Inputs.Count > 8) { s.Inputs.RemoveAt(0); s.InputTimes.RemoveAt(0); }
         }
 
-        // Typing "claude" / "codex" / "grok" / "opencode" in a plain shell turns it into that agent's session.
+        // Typing "claude" / "codex" / "grok" / "opencode" / "agy" in a plain shell turns it into that agent's session.
         if (s.Agent == AgentKind.Shell)
         {
             var first = line.Split(' ')[0].ToLowerInvariant();
             AgentKind? detected = first switch { "claude" => AgentKind.Claude, "codex" => AgentKind.Codex, "grok" => AgentKind.Grok,
-                "opencode" => AgentKind.OpenCode, _ => null };
+                "opencode" => AgentKind.OpenCode, "agy" => AgentKind.Antigravity, _ => null };
             if (detected is { } agent)
             {
                 s.Agent = agent;

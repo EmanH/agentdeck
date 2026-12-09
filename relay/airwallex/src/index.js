@@ -170,6 +170,71 @@ function itemAmount(item) {
   return Number(p.unit_amount ?? 0) * qty + Number(p.flat_amount ?? 0);
 }
 
+// How many `to` one unit of `from` buys, from Airwallex's current rate quote.
+async function airwallexRate(env, token, from, to) {
+  const q = new URLSearchParams({ sell_currency: from, buy_currency: to, sell_amount: "1000" });
+  const r = await get(env, token, `/api/v1/fx/rates/current?${q}`);
+  // Prefer the quoted amounts (unambiguous); fall back to client_rate oriented by the currency pair.
+  const rate = Number(r.buy_amount) / Number(r.sell_amount) ||
+    (String(r.currency_pair ?? "").startsWith(from) ? Number(r.client_rate) : 1 / Number(r.client_rate));
+  if (!(rate > 0 && isFinite(rate))) throw new Error(`fx ${from}->${to}: ${JSON.stringify(r)}`);
+  return rate;
+}
+
+// Loads conversion rates into `currency` (how many `currency` one unit of `c` buys) for all `needed` currencies.
+// Cached in the edge cache for 1 hour. Tries Airwallex first; if the API key lacks FX scope (401), falls back to a
+// single Frankfurter ECB call covering all currencies at once.
+async function loadFxRates(env, token, currency, needed) {
+  const table = { [currency]: 1 };
+  const missing = () => needed.filter(c => c && !(c in table));
+  if (!missing().length) return { rates: { [currency]: 1 }, unconverted: [] };
+
+  const fxCacheKey = `https://relay.internal/fx/${currency}`;
+  const cachedRes = await caches.default.match(fxCacheKey);
+  if (cachedRes) Object.assign(table, await cachedRes.json());
+
+  let toFetch = missing();
+  if (toFetch.length) {
+    let airwallexOk = true;
+    for (const c of [...toFetch]) {
+      if (!airwallexOk) break;
+      try { table[c] = await airwallexRate(env, token, c, currency); }
+      catch (e) {
+        console.log(`airwallex fx unavailable (${e.message}); using frankfurter`);
+        airwallexOk = false;
+      }
+    }
+    toFetch = missing();
+    if (toFetch.length) {
+      try {
+        const res = await fetch(`https://api.frankfurter.dev/v1/latest?base=${encodeURIComponent(currency)}`);
+        if (!res.ok) throw new Error(`frankfurter base=${currency} ${res.status}`);
+        const raw = (await res.json()).rates ?? {};
+        for (const [c, perBase] of Object.entries(raw)) {
+          const inv = 1 / Number(perBase);
+          if (inv > 0 && isFinite(inv)) table[c] ??= inv;
+        }
+      } catch (e) { console.error(e); }
+    }
+    if (Object.keys(table).length > 1) {
+      await caches.default.put(fxCacheKey, Response.json(table, { headers: { "cache-control": "max-age=3600" } }));
+    }
+  }
+
+  const rates = { [currency]: 1 };
+  const unconverted = [];
+  for (const c of needed) {
+    if (!c || c === currency) continue;
+    if (table[c] > 0) rates[c] = table[c];
+    else unconverted.push(c);
+  }
+  return { rates, unconverted };
+}
+
+function subStamp(s) {
+  return `${s.updated_at ?? ""}|${s.recurring?.period ?? ""}|${s.recurring?.period_unit ?? ""}`;
+}
+
 async function stats(env, fresh) {
   if (!fresh) {
     const cached = await caches.default.match(STATS_CACHE_KEY);
@@ -177,35 +242,88 @@ async function stats(env, fresh) {
   }
   const token = await airwallexToken(env);
   const subs = [];
-  let page;
+  let page, pages = 0;
   do {
     const q = new URLSearchParams({ status: "ACTIVE", page_size: "100" });
     if (page) q.set("page", page);
     const res = await get(env, token, `/api/v1/billing/subscriptions?${q}`);
     subs.push(...(res.items ?? []));
     page = res.page_after;
+    pages++;
   } while (page);
+
+  // Cache each subscription's monthly amount in one KV record ("sub_monthly"), invalidated when updated_at or
+  // billing cadence changes. Avoids N+1 /items calls that otherwise hit Cloudflare's 50-subrequest Worker limit.
+  const subCache = (await env.EVENTS.get("sub_monthly", "json")) ?? {};
+  const stale = subs.filter(s => {
+    const entry = subCache[s.id];
+    return !entry || entry.u !== subStamp(s) || typeof entry.m !== "number";
+  });
+  const itemBudget = Math.max(1, 25 - pages);
+  const batch = stale.slice(0, itemBudget);
+  const pending = stale.length - batch.length;
+  let cacheDirty = batch.length > 0;
+
+  // Fetch uncached /items in small parallel chunks so cold cache fills stay fast and gentle on Airwallex rate limits.
+  for (let i = 0; i < batch.length; i += 5) {
+    await Promise.all(batch.slice(i, i + 5).map(async s => {
+      const items = await get(env, token, `/api/v1/billing/subscriptions/${s.id}/items`);
+      const monthly = (items.items ?? []).reduce((sum, item) => sum + itemAmount(item), 0) * perMonth(s.recurring);
+      subCache[s.id] = { u: subStamp(s), m: monthly };
+    }));
+  }
+
+  if (pending > 0) {
+    await env.EVENTS.put("sub_monthly", JSON.stringify(subCache));
+    return Response.json({
+      subscribers: subs.length,
+      mrr: 0,
+      currency: (env.REPORTING_CURRENCY || "USD").toUpperCase(),
+      at: Date.now(),
+      pending,
+    });
+  }
+
+  // Prune cancelled/inactive subscriptions once we have a complete pass.
+  const activeIds = new Set(subs.map(s => s.id));
+  for (const id of Object.keys(subCache)) {
+    if (!activeIds.has(id)) { delete subCache[id]; cacheDirty = true; }
+  }
+  if (cacheDirty) await env.EVENTS.put("sub_monthly", JSON.stringify(subCache));
 
   const byCurrency = {};
   for (const s of subs) {
-    const items = await get(env, token, `/api/v1/billing/subscriptions/${s.id}/items`);
-    const monthly = (items.items ?? []).reduce((sum, i) => sum + itemAmount(i), 0) * perMonth(s.recurring);
-    byCurrency[s.currency] = (byCurrency[s.currency] ?? 0) + monthly;
+    byCurrency[s.currency] = (byCurrency[s.currency] ?? 0) + subCache[s.id].m;
   }
-  // The deck shows the largest currency; the full breakdown is in byCurrency.
-  const [currency, mrr] = Object.entries(byCurrency).sort((a, b) => b[1] - a[1])[0] ?? ["USD", 0];
+  // The deck shows one number: everything converted into REPORTING_CURRENCY (default: the largest bucket)
+  // at live rates. The unconverted breakdown stays in byCurrency.
+  const largest = Object.entries(byCurrency).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "USD";
+  const currency = (env.REPORTING_CURRENCY || largest).toUpperCase();
+
+  const recent = await loadRecent(env);
+  const needed = [...new Set([
+    ...Object.keys(byCurrency),
+    ...recent.filter(e => e?.kind === "payment" && !String(e.ref).startsWith("test_") && e.currency).map(e => e.currency),
+  ])];
+  const { rates, unconverted } = await loadFxRates(env, token, currency, needed);
+
+  let mrr = 0;
+  for (const [c, amt] of Object.entries(byCurrency)) if (rates[c]) mrr += amt * rates[c];
 
   // Takings from the payments this relay has seen (kept 30 days), in the same currency.
   const now = Date.now(), dayAgo = now - 864e5;
   let today = 0, todayCount = 0, month = 0, monthCount = 0;
-  for (const e of await loadRecent(env)) {
-    if (e?.kind !== "payment" || String(e.ref).startsWith("test_") || e.currency !== currency) continue;
-    month += Number(e.amount) || 0; monthCount++;
-    if (e.at >= dayAgo) { today += Number(e.amount) || 0; todayCount++; }
+  for (const e of recent) {
+    if (e?.kind !== "payment" || String(e.ref).startsWith("test_")) continue;
+    const amt = (Number(e.amount) || 0) * (rates[e.currency] ?? 0);
+    if (!amt) continue;
+    month += amt; monthCount++;
+    if (e.at >= dayAgo) { today += amt; todayCount++; }
   }
 
   const round = n => Math.round(n * 100) / 100;
-  const result = { subscribers: subs.length, mrr: round(mrr), currency, byCurrency,
+  const result = { subscribers: subs.length, mrr: round(mrr), currency, byCurrency, rates,
+                   ...(unconverted.length ? { unconverted: [...new Set(unconverted)] } : {}),
                    today: round(today), todayCount, month: round(month), monthCount, at: now };
   // Cached in the edge cache, not KV: free, and keeps KV writes for events.
   await caches.default.put(STATS_CACHE_KEY, Response.json(result, { headers: { "cache-control": `max-age=${STATS_CACHE_S}` } }));

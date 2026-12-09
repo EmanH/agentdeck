@@ -39,7 +39,6 @@ sealed class DeckController : IDisposable
     const int MoreKey = 10, RepasteKey = 11, WorkflowsKey = 12, EnterKey = 13, MicKey = 14, KeyCount = 15;
     const int RepasteMs = 10_000; // "paste again" shows this long after a transcript (or its last press)
     const int HoldMs = 800, HoldVisibleAfterMs = 150, PickerTimeoutMs = 10_000;
-    static readonly AgentKind[] LaunchAgents = [AgentKind.Claude, AgentKind.Grok, AgentKind.OpenCode, AgentKind.Codex];
     const int EditorFlashMs = 280;
 
     /// <summary>Editor mode: each key presses its shortcut in whatever app has focus, auto-repeating while held. A 3x3 block on the left for a left thumb; Back completes it bottom-right.</summary>
@@ -57,6 +56,7 @@ sealed class DeckController : IDisposable
     readonly WorkflowStore _workflows;
     readonly IDeckActions _actions;
     readonly RevenueFeed _revenue;
+    readonly AgentSettings _agents;
     long _repastePressedAt;
     readonly Thread _thread;
     volatile bool _stop;
@@ -100,7 +100,8 @@ sealed class DeckController : IDisposable
                                    Action? Repeat = null, Action? Release = null);
 
     public DeckController(ProjectStore projects, SessionManager sessions, DictationService dictation,
-                          TranscriptStore transcripts, WorkflowStore workflows, RevenueFeed revenue, IDeckActions actions)
+                          TranscriptStore transcripts, WorkflowStore workflows, RevenueFeed revenue, AgentSettings agents,
+                          IDeckActions actions)
     {
         _projects = projects;
         _sessions = sessions;
@@ -109,6 +110,7 @@ sealed class DeckController : IDisposable
         _workflows = workflows;
         _actions = actions;
         _revenue = revenue;
+        _agents = agents;
         _thread = new Thread(Loop) { IsBackground = true, Name = "deck" };
         _thread.Start();
     }
@@ -380,7 +382,7 @@ sealed class DeckController : IDisposable
                 Press: () => _actions.ActivateSession(session.Id),
                 Hold: () => _actions.CloseSession(session.Id));
         }
-        foreach (var agent in LaunchAgents)
+        foreach (var agent in _agents.EnabledOrdered()) // the ones switched on in the Agents dialog, in their chosen order
         {
             if (slot >= slots.Length) break;
             views[slots[slot++]] = new KeyView($"l|{agent}", c => KeyArt.Launcher(c, agent), () => _actions.Launch(agent));

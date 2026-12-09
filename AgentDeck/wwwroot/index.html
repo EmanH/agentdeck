@@ -19,6 +19,10 @@
       <svg viewBox="0 0 16 16"><path d="M3 2.5h8.5a1 1 0 0 1 1 1v10H4a1 1 0 0 1-1-1z"/><path d="M3 12.5a1 1 0 0 1 1-1h8.5"/><line x1="5.5" y1="5.5" x2="10" y2="5.5"/><line x1="5.5" y1="8" x2="8.5" y2="8"/></svg>
       Dictionary
     </button>
+    <button id="agents" class="side-btn" type="button">
+      <svg viewBox="0 0 16 16"><rect x="1.5" y="3" width="13" height="4" rx="2"/><circle cx="11.5" cy="5" r="1" class="fill"/><rect x="1.5" y="9" width="13" height="4" rx="2"/><circle cx="4.5" cy="11" r="1" class="fill"/></svg>
+      Agents
+    </button>
     <button id="recent" class="side-btn" type="button">
       <svg viewBox="0 0 16 16"><rect x="3.5" y="2.5" width="9" height="12" rx="1.5"/><path d="M6 1.8h4v2H6z"/><line x1="5.8" y1="7" x2="10.2" y2="7"/><line x1="5.8" y1="9.5" x2="10.2" y2="9.5"/><line x1="5.8" y1="12" x2="8.5" y2="12"/></svg>
       Recent dictations
@@ -32,10 +36,7 @@
       <button id="new-tab" class="icon-btn" type="button" title="New shell tab (Ctrl+Shift+T)">+</button>
       <div id="launchers">
         <span id="branch" hidden></span>
-        <button class="launch" data-agent="claude" type="button" title="New Claude Code terminal (Ctrl+Shift+1)"><img class="logo" src="claude.svg" alt="">Claude</button>
-        <button class="launch" data-agent="codex" type="button" title="New Codex terminal (Ctrl+Shift+2)"><img class="logo" src="codex.svg" alt="">Codex</button>
-        <button class="launch" data-agent="grok" type="button" title="New Grok terminal (Ctrl+Shift+3)"><img class="logo" src="grok.svg" alt="">Grok</button>
-        <button class="launch" data-agent="opencode" type="button" title="New OpenCode terminal (Ctrl+Shift+4)"><img class="logo" src="opencode.svg" alt="">OpenCode</button>
+        <span id="agent-launchers"></span><!-- one button per enabled agent (app.js renderLaunchers) -->
         <button id="workflow-menu" class="launch" type="button" title="Run a workflow in this project">
           <svg viewBox="0 0 16 16"><circle cx="3" cy="8" r="2"/><circle cx="8" cy="8" r="2"/><circle cx="13.2" cy="8" r="2.3" class="fill"/><line x1="5" y1="8" x2="6" y2="8"/><line x1="10" y1="8" x2="10.9" y2="8"/></svg>
           Workflows <span class="caret">▾</span>
